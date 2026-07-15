@@ -28,6 +28,7 @@ Run:
     python promptly.py --skin orb
     python promptly.py --skin traffic --scale 1.4
     python promptly.py --vertical --port 7654 --state green
+    python promptly.py --sound                # beep on each state change
 """
 
 import os
@@ -60,6 +61,9 @@ LAMP_COLORS = {
     "yellow": QColor("#ffd60a"),
     "green": QColor("#32d74b"),
 }
+
+# state -> macOS system sound name (files in /System/Library/Sounds/*.aiff)
+SOUNDS = {"red": "Pop", "yellow": "Funk", "green": "Glass"}
 
 
 def mix(a, b, t):
@@ -110,6 +114,25 @@ def draw_orb(p, cx, cy, r, color, intensity):
     p.setPen(Qt.NoPen)
     p.setBrush(hl)
     p.drawEllipse(QRectF(cx - r * 0.45, cy - r * 0.62, r * 0.9, r * 0.55))
+
+
+def play_sound(state):
+    """Best-effort, non-blocking. macOS: afplay a system sound. Linux: paplay a
+    freedesktop sound if present. Silent no-op on failure or unknown state."""
+    name = SOUNDS.get(state)
+    if not name:
+        return
+    try:
+        if platform.system() == "Darwin":
+            subprocess.Popen(["afplay", f"/System/Library/Sounds/{name}.aiff"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:  # Linux best-effort; ponytail: no bundled assets, use freedesktop set
+            oga = {"red": "message", "yellow": "dialog-warning", "green": "complete"}[state]
+            subprocess.Popen(
+                ["paplay", f"/usr/share/sounds/freedesktop/stereo/{oga}.oga"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass  # ponytail: audio is a nicety, never break the light
 
 
 # --------------------------------------------------------------------------- #
@@ -569,7 +592,8 @@ class TrafficLight(QWidget):
         "Extra large": 1.8,
     }
 
-    def __init__(self, vertical=False, port=DEFAULT_PORT, scale=1.0, skin="spinner"):
+    def __init__(self, vertical=False, port=DEFAULT_PORT, scale=1.0, skin="spinner",
+                 sound=False):
         super().__init__()
         self.vertical = vertical
         self.port = port
@@ -584,6 +608,7 @@ class TrafficLight(QWidget):
         self.state = "off"
         self.flash = False
         self.label = ""
+        self.sound_enabled = sound
         self.phase = 0.0              # continuous time (s) for animated skins
         self._native_debugged = False
         self._drag_offset = None
@@ -798,8 +823,10 @@ class TrafficLight(QWidget):
             self.set_focus_spec({key: text})
 
     # ---- state -------------------------------------------------------------
-    def apply_state(self, state, flash, label):
+    def apply_state(self, state, flash, label, play=True):
         state = state if state in VALID_STATES else "off"
+        if play and self.sound_enabled and state != self.state:
+            play_sound(state)          # off has no sound; only red/yellow/green
         self.state = state
         self.flash = bool(flash)
         self.label = label or ""
@@ -912,6 +939,13 @@ class TrafficLight(QWidget):
         ontop.setChecked(self.on_top)
         ontop.triggered.connect(lambda checked: self.set_always_on_top(checked))
         menu.addAction(ontop)
+
+        # Sound on state change (toggle)
+        snd = QAction("Sound", self)
+        snd.setCheckable(True)
+        snd.setChecked(self.sound_enabled)
+        snd.triggered.connect(lambda checked: setattr(self, "sound_enabled", bool(checked)))
+        menu.addAction(snd)
 
         # Show on all Spaces & over fullscreen apps (macOS only; private Spaces API)
         if platform.system() == "Darwin":
@@ -1049,6 +1083,8 @@ def main():
                         help="size multiplier (0.7 small, 1.0 medium, 1.4 large, 1.8 xl)")
     parser.add_argument("--attach-top", action="store_true",
                         help="start snapped/locked to the top edge of the screen")
+    parser.add_argument("--sound", action="store_true",
+                        help="play a sound on each state change (red/yellow/green)")
     args = parser.parse_args()
 
     app = QApplication(sys.argv)
@@ -1056,10 +1092,10 @@ def main():
 
     bridge = Bridge()
     widget = TrafficLight(vertical=args.vertical, port=args.port,
-                          scale=args.scale, skin=args.skin)
+                          scale=args.scale, skin=args.skin, sound=args.sound)
     bridge.apply.connect(widget.apply_state)
     bridge.focus.connect(widget.set_focus_spec)
-    widget.apply_state(args.state, False, "")
+    widget.apply_state(args.state, False, "", play=False)
     if args.attach_top:
         widget.set_attached(True)
     widget.show()
