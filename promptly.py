@@ -13,6 +13,7 @@ Skins (same three states, different look):
     spinner     indeterminate spinner while busy, a check when ready
     gradient    an ambient breathing gradient bar
     tamagotchi  a little creature that works, calls you, and rests
+    pizza-time  a pizza-slice mascot: flexes when busy, shrugs for you, thumbs-up when done
 
 Control examples (any of these work):
     curl -s localhost:7654/red
@@ -45,7 +46,7 @@ from urllib.parse import urlparse, parse_qs
 from PySide6.QtCore import Qt, QObject, Signal, QRectF, QPointF, QTimer
 from PySide6.QtGui import (
     QPainter, QColor, QRadialGradient, QLinearGradient, QBrush, QPen,
-    QPolygonF, QAction, QActionGroup, QGuiApplication,
+    QPolygonF, QPixmap, QAction, QActionGroup, QGuiApplication,
 )
 from PySide6.QtWidgets import QApplication, QWidget, QMenu, QInputDialog, QToolTip
 
@@ -391,12 +392,135 @@ class TamagotchiSkin(Skin):
             p.drawLine(QPointF(cx + ex - eyeR, eyey), QPointF(cx + ex + eyeR, eyey))
 
 
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+
+
+def pizza_asset_path(state, base=ASSET_DIR):
+    """Path to the pose for `state`, falling back to the green (thumbs-up) pose
+    when a variant is missing so the skin still works with just the logo."""
+    path = os.path.join(base, f"pizza-{state}.png")
+    if os.path.exists(path):
+        return path
+    return os.path.join(base, "pizza-green.png")
+
+
+class PizzaSkin(Skin):
+    """A pizza-slice mascot (pizza-time.app logo). The pizza's own colors never
+    signal state — a state-colored glow behind it does — so red/yellow/green stay
+    readable even though the art is always warm. Each state uses its own pose
+    image if present (pizza-red/yellow/green.png); motion and the yellow alert
+    badge are drawn procedurally on top."""
+    name = "pizza-time"
+    label = "Pizza Time"
+
+    _cache = {}  # state -> QPixmap or None (missing/unreadable); shared across instances
+
+    def size(self, w):
+        d = round(64 * w.scale)
+        margin = round(12 * w.scale)   # room for the glow
+        top = round(18 * w.scale)      # headroom for the bounce + alert badge
+        return d + 2 * margin, d + 2 * margin + top
+
+    def animating(self, w):
+        return w.state != "off"
+
+    def _pixmap(self, state):
+        if state not in PizzaSkin._cache:
+            pm = QPixmap(pizza_asset_path(state))
+            PizzaSkin._cache[state] = pm if not pm.isNull() else None
+        return PizzaSkin._cache[state]
+
+    def paint(self, p, w):
+        W, H = w.width(), w.height()
+        t = w.phase
+        state = w.state
+        margin = round(12 * w.scale)
+        top = round(18 * w.scale)
+        d = min(W - 2 * margin, H - 2 * margin - top)
+
+        cx = W / 2
+        cy = top + margin + d / 2
+        color = LAMP_COLORS.get(state)
+
+        # motion per state
+        bob = 0.0
+        sx = sy = 1.0
+        tilt = 0.0
+        if state == "red":          # working hard: quick bob + effort squash
+            pulse = math.sin(t * 7.0)
+            bob = pulse * 2.5 * w.scale
+            sx, sy = 1.0 + 0.04 * pulse, 1.0 - 0.04 * pulse
+        elif state == "yellow":     # needs you: bounce up + hesitant shrug tilt
+            bob = -abs(math.sin(t * 6.0)) * 6.0 * w.scale
+            tilt = math.sin(t * 3.0) * 5.0
+        elif state == "green":      # ready: slow breathing
+            sx = sy = 1.0 + 0.03 * math.sin(t * 2.2)
+
+        y = cy + bob
+
+        # state-colored glow behind — this is the actual signal, not the pizza
+        if color is not None:
+            intensity = w.breath() if w.flash else 0.9
+            gr = d * 0.72
+            glow = QRadialGradient(cx, y, gr)
+            gc = QColor(color); gc.setAlpha(int(150 * intensity))
+            edge = QColor(color); edge.setAlpha(0)
+            glow.setColorAt(0.0, gc)
+            glow.setColorAt(1.0, edge)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(QPointF(cx, y), gr, gr)
+
+        pm = self._pixmap(state if state != "off" else "green")
+        if pm is not None:
+            p.save()
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            if state == "off":
+                p.setOpacity(0.35)   # asleep: dim, no glow, no motion
+            p.translate(cx, y)
+            if tilt:
+                p.rotate(tilt)
+            p.scale(sx, sy)
+            p.drawPixmap(QRectF(-d / 2, -d / 2, d, d), pm, QRectF(pm.rect()))
+            p.restore()
+
+        if state == "yellow":       # "hey, I need you" — pulsing alert over the hat
+            self._draw_alert(p, w, cx, y - d * 0.44, d)
+
+    def _draw_alert(self, p, w, x, y, d):
+        pulse = w.breath()  # 0.18..1.0
+
+        # expanding ring — the "emitting attention" pulse
+        ring = QColor(LAMP_COLORS["yellow"])
+        ring.setAlpha(int(130 * (1.0 - pulse)))
+        rr = d * (0.15 + 0.14 * pulse)
+        pen = QPen(ring, max(1, round(2 * w.scale)))
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(x, y), rr, rr)
+
+        # badge
+        br = d * 0.13 * (0.9 + 0.15 * pulse)
+        p.setPen(QPen(QColor("#7a5b00"), max(1, round(1.5 * w.scale))))
+        p.setBrush(QColor("#ffd60a"))
+        p.drawEllipse(QPointF(x, y), br, br)
+
+        # exclamation mark
+        ink = QColor("#3a2b00")
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        p.drawRoundedRect(QRectF(x - br * 0.13, y - br * 0.5, br * 0.26, br * 0.6),
+                          br * 0.13, br * 0.13)
+        p.drawEllipse(QPointF(x, y + br * 0.5), br * 0.15, br * 0.15)
+
+
 SKIN_LIST = [
     TrafficLightSkin,
     OrbSkin,
     SpinnerSkin,
     BreathingGradientSkin,
     TamagotchiSkin,
+    PizzaSkin,
 ]
 SKINS = {cls.name: cls for cls in SKIN_LIST}
 

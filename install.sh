@@ -28,6 +28,13 @@ for f in promptly.py register-claude-window.sh claude-code-settings.json; do
 done
 chmod +x "$SHARE/register-claude-window.sh"
 
+# Skin assets (optional — the Pizza Time skin). Fetched best-effort so a missing
+# pose variant never fails the install; the skin falls back to the green pose.
+mkdir -p "$SHARE/assets"
+for f in pizza-green.png pizza-yellow.png pizza-red.png; do
+  curl -fsSL "$REPO/assets/$f" -o "$SHARE/assets/$f" 2>/dev/null || rm -f "$SHARE/assets/$f"
+done
+
 if command -v uv >/dev/null 2>&1; then
   say "creating a private virtualenv with uv"
   uv venv "$SHARE/.venv"
