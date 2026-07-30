@@ -203,6 +203,8 @@ Everything is configurable here:
 - **Opacity** → 100% / 85% / 70% / 50%
 - **Attach to top bar** → snaps flush to the top edge and locks it there
 - **Always on top** → float above other windows
+- **Sound** → play a short sound on each state change — *started* (red), *needs you*
+  (yellow), *done* (green). Off by default; start with `--sound` to enable at launch
 - **Show on all Spaces & over fullscreen apps** *(macOS)* → appear on every Space and
   over other apps' fullscreen windows *(on by default)*
 - **Claude window** → *Focus now*, *Set target…*, and the current target
